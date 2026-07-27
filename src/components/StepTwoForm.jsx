@@ -84,7 +84,7 @@ const Brokerage =[
   "Family-Bachelors"
 ]
 
-const StepTwoForm = ({ data, onChange, errors, className = '' }) => {
+const StepTwoForm = ({ data, onChange, errors, className = '', isSubmitting = false }) => {
   const handleNumberOnlyChange = (e) => {
     const val = e.target.value;
     if (val === '' || /^\d+$/.test(val)) {
@@ -181,8 +181,13 @@ const StepTwoForm = ({ data, onChange, errors, className = '' }) => {
       </div>
 
       <div className="mt-10 flex justify-end pt-6 border-t border-gray-100">
-        <button onClick={data.onSubmit} className="bg-gradient-to-r from-indigo-600 to-violet-600 text-white px-10 py-4 rounded-xl font-bold shadow-lg shadow-indigo-200 transform transition-all hover:scale-105 hover:shadow-xl active:scale-95 flex items-center gap-2">
-          <span>Submit Listing</span>
+        <button
+          type="button"
+          onClick={data.onSubmit}
+          disabled={isSubmitting}
+          className="bg-gradient-to-r from-indigo-600 to-violet-600 text-white px-10 py-4 rounded-xl font-bold shadow-lg shadow-indigo-200 transform transition-all hover:scale-105 hover:shadow-xl active:scale-95 flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:scale-100"
+        >
+          <span>{isSubmitting ? "Submitting..." : "Submit Listing"}</span>
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
         </button>
       </div>

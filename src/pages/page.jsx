@@ -5,7 +5,45 @@ import StepTwoForm from '../components/StepTwoForm';
 import BasicDetailsSummary from '../components/BasicDetailsSummary';
 import BackgroundAnimation from '../components/BackgroundAnimation';
 import ProgressBar from '../components/ProgressBar';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { uploadImage } from '../utils/api';
+
+const INITIAL_STEP_ONE = {
+  category: '',
+  ownerName: '',
+  subType: '',
+  area: '',
+  premiseName: '',
+  description: '',
+  mobileNumber: '',
+  images: []
+};
+
+const INITIAL_STEP_TWO = {
+  title: '',
+  rentValue: '',
+  bhk: '',
+  furnishedType: '',
+  sqFt: '',
+  unitType: '',
+  address: '',
+  area: '',
+  nearby: '',
+  city: '',
+  age: '',
+  tenant: '',
+  facing: '',
+  totalFloors: '',
+  brokerage: '',
+  balconies: '',
+  washroom: '',
+  description: '',
+  userType: '',
+  unitNo: '',
+  floorNo: '',
+  parking: '',
+  images: []
+};
 
 const Page = () => {
   // --- State Management ---
@@ -51,6 +89,10 @@ const Page = () => {
   const [isStepOneUploaded, setIsStepOneUploaded] = useState(false);
   const [showStepTwo, setShowStepTwo] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+
+  // Submit Confirmation State
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Errors
   const [errors, setErrors] = useState({});
@@ -194,7 +236,32 @@ const Page = () => {
     return Object.keys(newErrors).length === 0;
   };
 
+  // Opens the confirmation popup instead of submitting straight away
+  const handleSubmitClick = () => {
+      if (isSubmitting) return;
+      setShowConfirm(true);
+  };
+
+  // Clears every field so a fresh listing can be started
+  const resetForm = () => {
+      // Release any local object URLs created for image previews
+      [...(stepOneData.images || []), ...(stepTwoData.images || [])].forEach(img => {
+          if (img && img.preview) URL.revokeObjectURL(img.preview);
+      });
+
+      setStepOneData({ ...INITIAL_STEP_ONE });
+      setStepTwoData({ ...INITIAL_STEP_TWO });
+      setErrors({});
+      setIsStepOneUploaded(false);
+      setShowStepTwo(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSubmitListing = async () => {
+      // Guard: ignore repeat clicks while a submission is already in flight
+      if (isSubmitting) return;
+      setIsSubmitting(true);
+
       try {
           // Process images from both steps
           const stepOneImages = stepOneData.images || [];
@@ -253,7 +320,8 @@ const Page = () => {
 
           if (response.ok) {
               toast.success("Listing submitted successfully!");
-              // potentially redirect or reset
+              setShowConfirm(false);
+              resetForm();
           } else {
               console.error("Failed to submit listing");
               toast.error("Failed to submit listing.");
@@ -261,6 +329,8 @@ const Page = () => {
       } catch (error) {
           console.error("Error submitting listing:", error);
           toast.error("Error submitting listing.");
+      } finally {
+          setIsSubmitting(false);
       }
   };
 
@@ -413,10 +483,11 @@ const Page = () => {
                     name: stepOneData.ownerName,
                     number: stepOneData.mobileNumber,
                     type: stepOneData.category,
-                    onSubmit: handleSubmitListing
+                    onSubmit: handleSubmitClick
                   }}
                   onChange={handleStepTwoChange}
                   errors={errors}
+                  isSubmitting={isSubmitting}
                 />
               </div>
             </div>
@@ -424,6 +495,21 @@ const Page = () => {
         )}
 
       </div>
+
+      {/* Submit Confirmation Popup */}
+      <ConfirmDialog
+        isOpen={showConfirm}
+        title="Submit this listing?"
+        message="Please review the details before submitting. Once confirmed, the listing will be created and the form will be cleared."
+        confirmText="Confirm"
+        cancelText="Cancel"
+        isLoading={isSubmitting}
+        onConfirm={handleSubmitListing}
+        onCancel={() => {
+          if (isSubmitting) return;
+          setShowConfirm(false);
+        }}
+      />
     </div>
   );
 };
