@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import toast, { Toaster } from 'react-hot-toast';
 import StepOneForm from '../components/StepOneForm';
 import StepTwoForm from '../components/StepTwoForm';
@@ -6,7 +6,10 @@ import BasicDetailsSummary from '../components/BasicDetailsSummary';
 import BackgroundAnimation from '../components/BackgroundAnimation';
 import ProgressBar from '../components/ProgressBar';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { uploadImage } from '../utils/api';
+import OtpModal from '../components/OtpModal';
+import useOtpVerification from '../hooks/useOtpVerification';
+import { uploadImage, submitOwnerListing } from '../utils/api';
+import { isValidMobileNumber } from '../utils/phone';
 
 const INITIAL_STEP_ONE = {
   category: '',
@@ -97,6 +100,27 @@ const Page = () => {
   // Errors
   const [errors, setErrors] = useState({});
 
+  // Mobile verification. The verifyToken lives inside this hook (in memory only)
+  // and is handed back only while it still matches the number in the form.
+  const otpFlow = useOtpVerification();
+  const mobileInputRef = useRef(null);
+  const [focusMobileNumber, setFocusMobileNumber] = useState(false);
+
+  // "Edit number" from the OTP modal has to wait for Step 1 to be back on screen
+  // before the field can take focus.
+  useEffect(() => {
+    if (!focusMobileNumber || showStepTwo) return;
+    const id = setTimeout(() => {
+      const el = mobileInputRef.current;
+      if (el) {
+        el.focus();
+        el.select?.();
+      }
+      setFocusMobileNumber(false);
+    }, 50);
+    return () => clearTimeout(id);
+  }, [focusMobileNumber, showStepTwo]);
+
   // --- Handlers ---
 
   const processImages = async (images) => {
@@ -137,6 +161,13 @@ const Page = () => {
       [name]: value
     }));
 
+    // The verifyToken is bound to the number it was issued for. The moment the
+    // number moves away from it, drop it so the next submit re-verifies instead
+    // of listing under the previously verified number.
+    if (name === 'mobileNumber') {
+      otpFlow.syncNumber(value);
+    }
+
     if (isStepOneUploaded) {
       setIsStepOneUploaded(false);
       setShowStepTwo(false);
@@ -147,8 +178,84 @@ const Page = () => {
     }
   };
 
-  const handleSaveDraft = async () => {
-    try {
+  /**
+   * Every POST to /owner/owner-listing goes through here.
+   *
+   * The endpoint is gated on a verifyToken, so: validate -> reuse the token if it
+   * still belongs to the number in the form, otherwise send an OTP and hand over
+   * to the modal. Once the OTP checks out the listing goes out on its own - the
+   * user never presses Submit twice. The payload is built once and reused, so a
+   * re-verification does not re-upload the images.
+   */
+  const submitListingWithVerification = async ({ buildPayload, onSuccess, failMessage }) => {
+      if (isSubmitting) return;
+      if (!validateStepOne()) {
+          toast.error("Please complete the basic details first.");
+          setShowConfirm(false);
+          if (showStepTwo) handleUnlock();
+          return;
+      }
+
+      setIsSubmitting(true);
+
+      let payload;
+      try {
+          payload = await buildPayload();
+      } catch (error) {
+          console.error("Error preparing listing:", error);
+          toast.error(failMessage);
+          setIsSubmitting(false);
+          return;
+      }
+
+      const postListing = async (verifyToken) => {
+          setIsSubmitting(true);
+          try {
+              const { ok, status, data } = await submitOwnerListing(payload, verifyToken);
+
+              if (ok) {
+                  onSuccess(data);
+                  return;
+              }
+
+              // The token died while the user was lingering - back to the modal
+              // rather than a dead end error. 401 on this endpoint only ever
+              // means verificationRequired.
+              if (status === 401) {
+                  toast.error(data.message || "Verification expired. Please verify your number again.");
+                  const { opened, message } = await otpFlow.start(stepOneData.mobileNumber, postListing);
+                  if (!opened && message) toast.error(message);
+                  return;
+              }
+
+              toast.error(data.message || failMessage);
+          } catch (error) {
+              console.error("Error submitting listing:", error);
+              toast.error(failMessage);
+          } finally {
+              setIsSubmitting(false);
+          }
+      };
+
+      const existingToken = otpFlow.tokenFor(stepOneData.mobileNumber);
+      if (existingToken) {
+          await postListing(existingToken);
+          return;
+      }
+
+      const { opened, message } = await otpFlow.start(stepOneData.mobileNumber, postListing);
+      setIsSubmitting(false);
+
+      if (opened) {
+          // The OTP modal owns the flow from here.
+          setShowConfirm(false);
+      } else if (message) {
+          // 400 (bad number) or 502 (SMS provider down). Never resent on its own.
+          toast.error(message);
+      }
+  };
+
+  const buildDraftPayload = async () => {
         const processedImages = await processImages(stepOneData.images || []);
         
         // Update state with uploaded images to avoid re-uploading
@@ -195,26 +302,17 @@ const Page = () => {
             }
         };
 
-        const response = await fetch(`${import.meta.env.VITE_API_URL}/owner/owner-listing`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
-        });
-
-        if (response.ok) {
-            toast.success("Draft saved successfully!");
-            // setIsStepOneUploaded(true); // Don't lock on draft save
-        } else {
-            console.error("Failed to save draft");
-            toast.error("Failed to save draft.");
-        }
-    } catch (error) {
-        console.error("Error saving draft:", error);
-        toast.error("Error saving draft.");
-    }
+        return payload;
   };
+
+  const handleSaveDraft = () => submitListingWithVerification({
+      buildPayload: buildDraftPayload,
+      failMessage: "Failed to save draft.",
+      onSuccess: () => {
+          toast.success("Draft saved successfully!");
+          // setIsStepOneUploaded(true); // Don't lock on draft save
+      }
+  });
 
   const handleStepTwoChange = (e) => {
     const { name, value } = e.target;
@@ -230,6 +328,7 @@ const Page = () => {
     if (!stepOneData.ownerName) newErrors.ownerName = "Owner Name is required";
     if (!stepOneData.subType) newErrors.subType = "Sub Type is required";
     if (!stepOneData.mobileNumber) newErrors.mobileNumber = "Mobile Number is required";
+    else if (!isValidMobileNumber(stepOneData.mobileNumber)) newErrors.mobileNumber = "Enter a valid 10 digit mobile number";
     if (!stepOneData.description) newErrors.description = "Description is required";
 
     setErrors(newErrors);
@@ -254,23 +353,20 @@ const Page = () => {
       setErrors({});
       setIsStepOneUploaded(false);
       setShowStepTwo(false);
+      // The verifyToken is single purpose - it dies with the listing it created.
+      otpFlow.reset();
       window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleSubmitListing = async () => {
-      // Guard: ignore repeat clicks while a submission is already in flight
-      if (isSubmitting) return;
-      setIsSubmitting(true);
-
-      try {
+  const buildListingPayload = async () => {
           // Process images from both steps
           const stepOneImages = stepOneData.images || [];
           const stepTwoImages = stepTwoData.images || [];
           const allImages = [...stepOneImages, ...stepTwoImages];
-          
+
           const processedImages = await processImages(allImages);
 
-          // Optionally update state, though we are submitting now so maybe not strictly necessary 
+          // Optionally update state, though we are submitting now so maybe not strictly necessary
           // unless submission fails and user wants to try again without re-uploading.
           // Since we merged them, it's a bit tricky to split back, but for now let's just use the processed list for payload.
 
@@ -310,28 +406,26 @@ const Page = () => {
               }
           };
 
-          const response = await fetch(`${import.meta.env.VITE_API_URL}/owner/owner-listing`, {
-              method: 'POST',
-              headers: {
-                  'Content-Type': 'application/json'
-              },
-              body: JSON.stringify(payload)
-          });
+          return payload;
+  };
 
-          if (response.ok) {
-              toast.success("Listing submitted successfully!");
-              setShowConfirm(false);
-              resetForm();
-          } else {
-              console.error("Failed to submit listing");
-              toast.error("Failed to submit listing.");
-          }
-      } catch (error) {
-          console.error("Error submitting listing:", error);
-          toast.error("Error submitting listing.");
-      } finally {
-          setIsSubmitting(false);
+  const handleSubmitListing = () => submitListingWithVerification({
+      buildPayload: buildListingPayload,
+      failMessage: "Failed to submit listing.",
+      onSuccess: () => {
+          toast.success("Listing submitted successfully!");
+          setShowConfirm(false);
+          resetForm();
       }
+  });
+
+  // Closes the OTP modal, brings Step 1 back and drops the cursor in the number
+  // field so a mistyped number can be fixed without hunting for it.
+  const handleEditNumberFromOtp = () => {
+      otpFlow.close();
+      setShowConfirm(false);
+      if (showStepTwo || isStepOneUploaded) handleUnlock();
+      setFocusMobileNumber(true);
   };
 
   const handleShowStepTwo = () => {
@@ -457,9 +551,10 @@ const Page = () => {
               isLocked={isStepOneUploaded}
               onSaveDraft={handleSaveDraft}
               onSaveAndContinue={handleSaveAndContinue}
-              isUploading={isLoading}
+              isUploading={isLoading || isSubmitting}
               isUploaded={isStepOneUploaded}
               onUnlock={handleUnlock}
+              mobileInputRef={mobileInputRef}
             />
           </div>
         ) : (
@@ -509,6 +604,26 @@ const Page = () => {
           if (isSubmitting) return;
           setShowConfirm(false);
         }}
+      />
+
+      {/* Mobile verification - the listing endpoint is gated behind this */}
+      <OtpModal
+        isOpen={otpFlow.isOpen}
+        number={otpFlow.number}
+        message={otpFlow.message}
+        attemptsLeft={otpFlow.attemptsLeft}
+        mustResend={otpFlow.mustResend}
+        isExpired={otpFlow.isExpired}
+        hasExpiry={otpFlow.hasExpiry}
+        resendIn={otpFlow.resendIn}
+        expiresIn={otpFlow.expiresIn}
+        isSending={otpFlow.isSending}
+        isVerifying={otpFlow.isVerifying}
+        round={otpFlow.round}
+        onVerify={otpFlow.verify}
+        onResend={otpFlow.resend}
+        onEditNumber={handleEditNumberFromOtp}
+        onClose={otpFlow.close}
       />
     </div>
   );

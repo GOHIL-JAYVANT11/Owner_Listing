@@ -65,7 +65,8 @@ const StepOneForm = ({
   isUploaded, 
   onSaveDraft,
   onSaveAndContinue,
-  onUnlock
+  onUnlock,
+  mobileInputRef
 }) => {
 
   const getSubTypes = () => {
@@ -165,6 +166,9 @@ const StepOneForm = ({
           required
           error={errors.mobileNumber}
           placeholder="10 digit number"
+          inputRef={mobileInputRef}
+          inputMode="numeric"
+          autoComplete="tel-national"
         />
 
         {/* Dynamic Subtype Dropdown */}

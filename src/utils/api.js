@@ -1,5 +1,78 @@
 import decryptResponse from './decrypt';
 
+const API_BASE = import.meta.env.VITE_API_URL;
+
+/**
+ * Unwraps the `{ success, message, encrypted }` envelope the /owner endpoints
+ * return. Error responses are encrypted too, so this runs on every status code.
+ * @param {Response} response
+ * @returns {Promise<object>} decrypted body, or {} if there was nothing to read
+ */
+const unwrapResponse = async (response) => {
+  let body = null;
+
+  try {
+    body = await response.json();
+  } catch {
+    return {};
+  }
+
+  if (!body || typeof body !== 'object') return {};
+
+  const encrypted = body.encrypted || (body.data && body.data.encrypted);
+  if (!encrypted) return body;
+
+  return decryptResponse(encrypted) || {};
+};
+
+/**
+ * POSTs JSON and returns the decrypted body alongside the status, so callers can
+ * branch on 400 / 429 / 401 and still show the message the backend wrote.
+ * @param {string} path
+ * @param {object} payload
+ * @param {object} [extraHeaders]
+ * @returns {Promise<{ok: boolean, status: number, data: object}>}
+ */
+const postJson = async (path, payload, extraHeaders = {}) => {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...extraHeaders,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  return {
+    ok: response.ok,
+    status: response.status,
+    data: await unwrapResponse(response),
+  };
+};
+
+/**
+ * Sends an OTP to the given number. Every call costs a real SMS - never retry
+ * this automatically.
+ * @param {string} number - 10 digit number
+ */
+export const sendOtp = (number) => postJson('/owner/otp/send', { number });
+
+/**
+ * Exchanges an OTP for a short lived verifyToken.
+ * @param {string} number
+ * @param {string} otp - 6 digits
+ */
+export const verifyOtp = (number, otp) => postJson('/owner/otp/verify', { number, otp });
+
+/**
+ * Creates the listing. The endpoint is gated: without a live verifyToken it
+ * answers 401 { verificationRequired: true }.
+ * @param {object} payload
+ * @param {string} verifyToken
+ */
+export const submitOwnerListing = (payload, verifyToken) =>
+  postJson('/owner/owner-listing', payload, verifyToken ? { 'x-verify-token': verifyToken } : {});
+
 /**
  * Uploads a single file to the server and returns the file metadata including URL.
  * @param {File} file - The file object to upload.
